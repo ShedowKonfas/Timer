@@ -1,142 +1,209 @@
-import tkinter as tk
-import keyboard
+import queue
 import time
-import threading
+import tkinter as tk
+
+try:
+    import keyboard
+except ImportError:  # приложение останется работоспособным, но без хоткеев
+    keyboard = None
+
 
 class SpeedrunTimer:
+    """Полупрозрачный оверлей-таймер для спидран-забегов."""
+
+    WINDOW_WIDTH = 400
+    WINDOW_HEIGHT = 150
+    MARGIN_RIGHT = 10
+    MARGIN_TOP = 30
+    UPDATE_INTERVAL_MS = 10
+
     def __init__(self, root):
         self.root = root
         self.root.title("Speedrun Timer")
-        self.root.geometry("300x150")
-        self.root.attributes("-alpha", 0.8)  # Полупрозрачное окно
-        self.root.attributes("-topmost", True)  # Окно поверх других окон
-        
-        # Убираем заголовок окна
-        self.root.overrideredirect(True)
-        
-        # Стилизация окна
-        self.root.configure(bg='black')
-        
-        # Переменные для перемещения окна
-        self.x = 0
-        self.y = 0
-        
-        # Размещаем в правом верхнем углу
-        self.position_window()
-        
-        # Переменные состояния
+        self.root.overrideredirect(True)  # убираем заголовок окна
+        self.root.configure(bg="black", cursor="fleur")
+        self.root.attributes("-alpha", 0.8)    # полупрозрачное окно
+        self.root.attributes("-topmost", True)  # окно поверх остальных
+
+        # Состояние таймера
         self.running = False
-        self.start_time = 0
-        self.elapsed_time = 0
-        
-        # Создаем элементы интерфейса
+        self.started_at = 0.0    # показания perf_counter в момент старта
+        self.accumulated = 0.0   # накопленное время до текущего запуска
+        self._after_id = None
+
+        # Хоткеи выполняются в потоке библиотеки keyboard, а Tkinter
+        # не потокобезопасен, поэтому команды кладём в очередь,
+        # а разбираем их в главном потоке.
+        self._commands = queue.Queue()
+        self._hotkeys = []
+
+        # Смещение курсора при перетаскивании окна
+        self._drag_x = 0
+        self._drag_y = 0
+
+        self.position_window()
         self.create_widgets()
-        
-        # Назначаем горячие клавиши
+        self.bind_events()
         self.setup_hotkeys()
-        
-        # Привязываем события для перемещения
-        self.bind_movement_events()
-        
-    
+        self.poll_commands()
+
+        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+
     def position_window(self):
-        # Получаем размеры экрана
-        screen_width = self.root.winfo_screenwidth()
-        screen_height = self.root.winfo_screenheight()
-        
-        # Устанавливаем позицию окна в правом верхнем углу
-        window_width = 400  # Ширина окна
-        window_height = 150  # Высота окна
-        x_position = screen_width - window_width - 10  # Отступ 10 пикселей от правого края
-        y_position = 30  # Отступ 30 пикселей от верхнего края
-        
-        self.root.geometry(f"{window_width}x{window_height}+{x_position}+{y_position}")
-    
-    def bind_movement_events(self):
-        # Привязываем обработчики событий для перемещения окна
-        self.time_label.bind("<ButtonPress-1>", self.start_move)
-        self.time_label.bind("<B1-Motion>", self.on_move)
-    
-        self.instructions_label.bind("<ButtonPress-1>", self.start_move)
-        self.instructions_label.bind("<B1-Motion>", self.on_move)
-        
+        # Правый верхний угол экрана
+        x = self.root.winfo_screenwidth() - self.WINDOW_WIDTH - self.MARGIN_RIGHT
+        y = self.MARGIN_TOP
+        self.root.geometry(
+            f"{self.WINDOW_WIDTH}x{self.WINDOW_HEIGHT}+{x}+{y}"
+        )
+
+    def create_widgets(self):
+        self.time_label = tk.Label(
+            self.root,
+            text=self.format_time(0.0),
+            font=("Consolas", 36),
+            fg="white",
+            bg="black",
+            cursor="fleur",
+        )
+        self.time_label.pack(pady=20)
+
+        self.instructions_label = tk.Label(
+            self.root,
+            text="F1 - Старт | F2 - Стоп | F3 - Сброс | Esc - Выход",
+            font=("Arial", 9),
+            fg="gray",
+            bg="black",
+            cursor="fleur",
+        )
+        self.instructions_label.pack()
+
+    def bind_events(self):
+        # События дочерних виджетов всплывают к окну, поэтому
+        # перетаскивание работает за любую точку окна.
+        self.root.bind("<ButtonPress-1>", self.start_move)
+        self.root.bind("<B1-Motion>", self.on_move)
+        self.root.bind("<Escape>", self.quit)
+
     def start_move(self, event):
-        self.x = event.x
-        self.y = event.y
-        
+        self.root.focus_force()  # чтобы работал Esc
+        self._drag_x = event.x
+        self._drag_y = event.y
+
     def on_move(self, event):
-        deltax = event.x - self.x
-        deltay = event.y - self.y
+        deltax = event.x - self._drag_x
+        deltay = event.y - self._drag_y
         x = self.root.winfo_x() + deltax
         y = self.root.winfo_y() + deltay
         self.root.geometry(f"+{x}+{y}")
-    
-    def create_widgets(self):
-        # Метка для отображения времени
-        self.time_label = tk.Label(
-            self.root, 
-            text="00:00:00.000", 
-            font=("Consolas", 36), 
-            fg="white", 
-            bg="black",
-            cursor="fleur"
-        )
-        self.time_label.pack(pady=20)
-        
-        # Метка с инструкциями
-        self.instructions_label = tk.Label(
-            self.root, 
-            text="F1 - Старт | F2 - Стоп | F3 - Сброс",
-            font=("Arial", 10),
-            fg="gray",
-            bg="black",
-            cursor="fleur"
-        )
-        self.instructions_label.pack()
-        
+
     def setup_hotkeys(self):
-        # Назначаем горячие клавиши в отдельном потоке
-        threading.Thread(target=self._setup_hotkeys_thread, daemon=True).start()
-        
-    def _setup_hotkeys_thread(self):
-        keyboard.add_hotkey('f1', self.start_timer)
-        keyboard.add_hotkey('f2', self.stop_timer)
-        keyboard.add_hotkey('f3', self.reset_timer)
-        
-    def start_timer(self):
-        if not self.running:
-            self.running = True
-            self.start_time = time.time() - (self.elapsed_time if self.elapsed_time > 0 else 0)
-            self.update_timer()
-            
-    def stop_timer(self):
+        if keyboard is None:
+            self.instructions_label.config(
+                text="Модуль keyboard не установлен — хоткеи недоступны"
+            )
+            return
+
+        try:
+            # Колбэки только кладут команду в очередь — это безопасно
+            # вызывать из любого потока.
+            self._hotkeys = [
+                keyboard.add_hotkey("f1", self._commands.put, args=("start",)),
+                keyboard.add_hotkey("f2", self._commands.put, args=("stop",)),
+                keyboard.add_hotkey("f3", self._commands.put, args=("reset",)),
+            ]
+        except Exception as exc:  # например, хук заблокирован системой
+            self.instructions_label.config(text=f"Хоткеи недоступны: {exc}")
+
+    def poll_commands(self):
+        try:
+            while True:
+                self.handle_command(self._commands.get_nowait())
+        except queue.Empty:
+            pass
+        self.root.after(20, self.poll_commands)
+
+    def handle_command(self, command):
+        if command == "start":
+            self.start_timer()
+        elif command == "stop":
+            self.stop_timer()
+        elif command == "reset":
+            self.reset_timer()
+
+    def elapsed(self):
         if self.running:
-            self.running = False
-            self.elapsed_time = time.time() - self.start_time
-            
+            return self.accumulated + (time.perf_counter() - self.started_at)
+        return self.accumulated
+
+    def start_timer(self):
+        if self.running:
+            return
+        self.running = True
+        self.started_at = time.perf_counter()
+        self._cancel_tick()
+        self.tick()
+
+    def stop_timer(self):
+        if not self.running:
+            return
+        self.accumulated += time.perf_counter() - self.started_at
+        self.running = False
+        self._cancel_tick()
+        self.display_time(self.accumulated)
+
     def reset_timer(self):
         self.running = False
-        self.elapsed_time = 0
-        self.time_label.config(text="00:00:00.000")
-        
-    def update_timer(self):
-        if self.running:
-            current_time = time.time() - self.start_time
-            self.elapsed_time = current_time
-            self.display_time(current_time)
-            self.root.after(10, self.update_timer)
-            
-    def display_time(self, time_in_seconds):
-        # Форматируем время в HH:MM:SS.mmm
-        hours = int(time_in_seconds // 3600)
-        minutes = int((time_in_seconds % 3600) // 60)
-        seconds = int(time_in_seconds % 60)
-        milliseconds = int((time_in_seconds % 1) * 1000)
-        
-        time_str = f"{hours:02d}:{minutes:02d}:{seconds:02d}.{milliseconds:03d}"
-        self.time_label.config(text=time_str)
+        self.accumulated = 0.0
+        self._cancel_tick()
+        self.display_time(0.0)
+
+    def tick(self):
+        if not self.running:
+            return
+        self.display_time(self.elapsed())
+        self._after_id = self.root.after(self.UPDATE_INTERVAL_MS, self.tick)
+
+    def _cancel_tick(self):
+        if self._after_id is not None:
+            self.root.after_cancel(self._after_id)
+            self._after_id = None
+
+    def display_time(self, seconds):
+        self.time_label.config(text=self.format_time(seconds))
+
+    @staticmethod
+    def format_time(seconds):
+        # Точное форматирование через целые миллисекунды:
+        # так не бывает кадров вида .1000 или .999 из-за погрешности float.
+        total_ms = int(seconds * 1000)
+        hours, rest = divmod(total_ms, 3_600_000)
+        minutes, rest = divmod(rest, 60_000)
+        secs, millis = divmod(rest, 1000)
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
+
+    def quit(self, event=None):
+        self._cancel_tick()
+        if keyboard is not None:
+            # Снимаем именно свои хоткеи, затем останавливаем слушатель.
+            for remove_hotkey in self._hotkeys:
+                try:
+                    remove_hotkey()
+                except KeyError:
+                    pass
+            self._hotkeys.clear()
+            try:
+                keyboard.unhook_all()
+            except Exception:
+                pass
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    SpeedrunTimer(root)
+    root.mainloop()
+
 
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = SpeedrunTimer(root)
-    root.mainloop()
+    main()

@@ -1,3 +1,3 @@
 ^F7::
-    run, start.cmd
+    Run, % A_ScriptDir "\start1.cmd", % A_ScriptDir
 Return
