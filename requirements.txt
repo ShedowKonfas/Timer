@@ -1,1 +1,4 @@
 keyboard
+pystray
+Pillow
+winotify

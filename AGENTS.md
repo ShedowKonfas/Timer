@@ -1,9 +1,13 @@
 # AGENTS.md — Timer
 ## Назначение
-Speedrun-таймер: Tkinter-оверлей поверх всех окон, хоткеи F1/F2/F3/Esc, перетаскивание мышью.
+Таймер/секундомер: Tkinter-оверлей поверх всех окон, стартовое меню выбора режима, хоткеи F1/F2/F3/F4/Esc (настраиваются), иконка в трее, перетаскивание мышью.
 ## Карта файлов
-- `main.py` — `SpeedrunTimer`, состояние `running/accumulated`, очередь команд из потока `keyboard`.
-- `requirements.txt` — только `keyboard` (импорт опциональный).
+- `main.py` — `SpeedrunTimer`, окно, меню режимов, окно настроек, трей, очередь команд; `ModeMenu`, `SettingsWindow`.
+- `modes.py` — `Stopwatch` и `CountdownTimer` с подходами/перерывами, состояние `running/accumulated` на `time.perf_counter()`.
+- `settings.py` — хоткеи, время подхода, повторы, перерыв, `%APPDATA%\SpeedrunTimer\settings.json`.
+- `icons.py` — монохромные иконки на Tk Canvas и иконка трея через Pillow.
+- `notify.py` — Windows toast-уведомления о подходе/перерыве через `winotify`.
+- `requirements.txt` — `keyboard` (импорт опциональный), `pystray`, `Pillow`, `winotify`.
 - `start1.cmd` — бесконсольный запуск через `pythonw`; `strt.bat` — с консолью.
 - `exe.cmd`, `main.spec` — сборка PyInstaller; `timer.ahk` — `Ctrl+F7` → `start1.cmd`.
 - `README.md`, `AGENTS.md` — документация.
@@ -13,7 +17,7 @@ python -m venv venv
 venv\Scripts\pip install -r requirements.txt
 start1.cmd
 ```
-Автотестов нет и без запроса не добавляем. Проверка вручную: старт/пауза/сброс/выход.
+Автотестов нет и без запроса не добавляем. Проверка вручную: выбор режима, подходы/перерывы, старт/пауза/сброс, F4/кнопка/трей, настройки хоткеев, выход.
 ## Соглашения
 - Подсказки — на русском; новые хоткеи только по просьбе.
 - Команды из потока `keyboard` класть в `queue.Queue`, не трогать Tkinter из чужого потока.
