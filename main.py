@@ -12,7 +12,7 @@ try:
 except ImportError:  # не Windows или без звука
     winsound = None
 
-from icons import draw_icon
+from icons import draw_icon, icon_path
 from modes import CountdownTimer, Stopwatch
 from notify import repeats_word, show as show_notification
 from settings import (
@@ -186,7 +186,9 @@ class SpeedrunTimer:
         self.duration = stored["duration"]
         self.repeats = stored["repeats"]
         self.rest = stored["rest"]
-        self.duration_var = tk.StringVar(value=format_duration(self.duration))
+        minutes, seconds = divmod(int(self.duration), 60)
+        self.minutes_var = tk.StringVar(value=str(minutes))
+        self.seconds_var = tk.StringVar(value=f"{seconds:02d}")
         self.repeats_var = tk.StringVar(value=str(self.repeats))
         self.rest_var = tk.StringVar(value=format_duration(self.rest))
         self.timer_error_var = tk.StringVar()
@@ -208,6 +210,10 @@ class SpeedrunTimer:
 
         self.root = root
         self.root.title("Speedrun Timer")
+        try:
+            self.root.iconbitmap(str(icon_path()))
+        except (tk.TclError, OSError):
+            pass
         self.root.overrideredirect(True)
         self.root.configure(bg=BG, cursor="fleur")
         self.root.attributes("-alpha", 0.88)
@@ -237,6 +243,12 @@ class SpeedrunTimer:
                                    bg=BG, cursor="fleur")
         self.mode_label.pack(side="left")
 
+        self.close_button = tk.Canvas(header, width=24, height=24, bg=BG,
+                                      highlightthickness=0, cursor="hand2")
+        draw_icon(self.close_button, "close", 24)
+        self.close_button.bind("<Button-1>", lambda event: self.quit())
+        self.close_button.pack(side="right", padx=(6, 0))
+
         self.settings_button = tk.Canvas(header, width=24, height=24, bg=BG,
                                          highlightthickness=0, cursor="hand2")
         draw_icon(self.settings_button, "settings", 24)
@@ -248,7 +260,7 @@ class SpeedrunTimer:
         draw_icon(self.menu_button, "menu", 24)
         self.menu_button.bind("<Button-1>", lambda event: self.open_mode_menu())
         self.menu_button.pack(side="right", padx=(0, 6))
-        self._controls = {self.settings_button, self.menu_button}
+        self._controls = {self.close_button, self.settings_button, self.menu_button}
         header.pack(fill="x", padx=14, pady=(12, 0))
 
         self.time_label = tk.Label(self.root, text=self.format_time(0.0),
@@ -258,22 +270,42 @@ class SpeedrunTimer:
 
         self.timer_settings = tk.Frame(self.root, bg=BG, cursor="fleur")
         self.timer_entries = []
-        for column, (title, variable, width) in enumerate((
-            ("Время", self.duration_var, 8),
-            ("Повт.", self.repeats_var, 4),
-            ("Перерыв", self.rest_var, 8),
-        )):
+        fields = (
+            ("Мин", self.minutes_var, 3, 0, 99),
+            ("Сек", self.seconds_var, 3, 0, 59),
+            ("Повт.", self.repeats_var, 3, 1, 99),
+        )
+        for column, (title, variable, width, low, high) in enumerate(fields):
             tk.Label(self.timer_settings, text=title, font=("Segoe UI", 8),
                      fg=MUTED, bg=BG, cursor="fleur").grid(
-                         row=0, column=column, sticky="w", padx=(0, 10))
-            entry = tk.Entry(self.timer_settings, textvariable=variable,
-                             width=width, font=("Consolas", 10), fg=FG,
-                             bg="#1e1e22", insertbackground=FG, relief="flat",
-                             justify="center")
-            entry.grid(row=1, column=column, sticky="w", padx=(0, 10), pady=(2, 0))
-            entry.bind("<Return>", lambda event: self.apply_timer_settings())
-            entry.bind("<FocusOut>", lambda event: self.apply_timer_settings())
-            self.timer_entries.append(entry)
+                         row=0, column=column, sticky="w", padx=(0, 6))
+            initial = variable.get()
+            spin = tk.Spinbox(self.timer_settings, textvariable=variable,
+                              width=width, font=("Consolas", 10), fg=FG,
+                              bg="#1e1e22", buttonbackground="#24242a",
+                              insertbackground=FG, relief="flat", justify="center")
+            spin.config(values=tuple(range(low, high + 1)))
+            variable.set(initial)
+            spin.grid(row=1, column=column, sticky="w", padx=(0, 6), pady=(2, 0))
+            spin.bind("<Up>", lambda event, v=variable, lo=low, hi=high:
+                      self.spin_value(event, v, 1, lo, hi))
+            spin.bind("<Down>", lambda event, v=variable, lo=low, hi=high:
+                      self.spin_value(event, v, -1, lo, hi))
+            spin.bind("<Return>", lambda event: self.apply_timer_settings())
+            spin.bind("<FocusOut>", lambda event: self.apply_timer_settings())
+            self.timer_entries.append(spin)
+
+        tk.Label(self.timer_settings, text="Перерыв", font=("Segoe UI", 8),
+                 fg=MUTED, bg=BG, cursor="fleur").grid(
+                     row=0, column=3, sticky="w", padx=(0, 6))
+        rest_entry = tk.Entry(self.timer_settings, textvariable=self.rest_var,
+                              width=8, font=("Consolas", 10), fg=FG,
+                              bg="#1e1e22", insertbackground=FG, relief="flat",
+                              justify="center")
+        rest_entry.grid(row=1, column=3, sticky="w", padx=(0, 6), pady=(2, 0))
+        rest_entry.bind("<Return>", lambda event: self.apply_timer_settings())
+        rest_entry.bind("<FocusOut>", lambda event: self.apply_timer_settings())
+        self.timer_entries.append(rest_entry)
         self._controls.update(self.timer_entries)
         self.timer_error_label = tk.Label(self.root, textvariable=self.timer_error_var,
                                           font=("Segoe UI", 8), fg=ERROR, bg=BG,
@@ -449,11 +481,24 @@ class SpeedrunTimer:
         for entry in self.timer_entries:
             entry.config(state=state)
 
+    def spin_value(self, event, variable, delta, low, high):
+        try:
+            current = int(variable.get())
+        except ValueError:
+            current = low
+        variable.set(str(min(max(current + delta, low), high)))
+        self.apply_timer_settings(show_error=False)
+        return "break"
+
     def apply_timer_settings(self, show_error=True):
         if self.mode_key != "timer":
             return True
         try:
-            duration = parse_duration(self.duration_var.get())
+            minutes = int(self.minutes_var.get())
+            seconds = int(self.seconds_var.get())
+            duration = float(minutes * 60 + seconds)
+            if duration <= 0:
+                raise ValueError("Время должно быть больше 0")
             raw_repeats = self.repeats_var.get().strip()
             if not raw_repeats.isdigit() or int(raw_repeats) < 1:
                 raise ValueError("Повторы — целое число от 1")

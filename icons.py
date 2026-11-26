@@ -1,8 +1,15 @@
 """Монохромные иконки: Tk Canvas для окна, Pillow для системного трея."""
 
 import math
+import sys
+from pathlib import Path
 
 FG = "#f2f2f2"
+
+
+def icon_path():
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+    return base / "icon.ico"
 
 
 def draw_icon(canvas, kind, size=24):
@@ -58,10 +65,16 @@ def draw_icon(canvas, kind, size=24):
 
 
 def tray_image():
-    """Иконка 64×64 без внешних файлов; требует Pillow."""
+    """Иконка 64×64 для трея; нужна Pillow."""
     from PIL import Image, ImageDraw
 
     size = 64
+    try:
+        with Image.open(icon_path()) as icon:
+            return icon.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+    except (OSError, ValueError):
+        pass
+
     image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     draw.ellipse((6, 10, 58, 62), fill=(14, 14, 17, 255),
