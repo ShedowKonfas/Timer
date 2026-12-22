@@ -1,5 +1,6 @@
 import queue
 import threading
+import time
 import tkinter as tk
 
 try:
@@ -35,6 +36,31 @@ def bind_click(widget, callback):
     widget.bind("<Button-1>", lambda event: callback())
     for child in widget.winfo_children():
         bind_click(child, callback)
+
+
+def bind_tooltip(widget, text):
+    tip = None
+
+    def show(event):
+        nonlocal tip
+        if tip is not None:
+            return
+        tip = tk.Toplevel(widget)
+        tip.overrideredirect(True)
+        tip.attributes("-topmost", True)
+        tip.configure(bg="#24242a")
+        tk.Label(tip, text=text, font=("Segoe UI", 8), fg=FG,
+                 bg="#24242a").pack(padx=6, pady=3)
+        tip.geometry(f"+{event.x_root + 12}+{event.y_root + 28}")
+
+    def hide(event=None):
+        nonlocal tip
+        if tip is not None:
+            tip.destroy()
+            tip = None
+
+    widget.bind("<Enter>", show)
+    widget.bind("<Leave>", hide)
 
 
 class ModeMenu:
@@ -186,6 +212,11 @@ class SpeedrunTimer:
         self.duration = stored["duration"]
         self.repeats = stored["repeats"]
         self.rest = stored["rest"]
+        self.pinned = stored["pinned"]
+        self.state_snapshot = stored["state"]
+        self.last_run = stored["last_run"]
+        self._hidden = False
+        self._last_state_save = 0.0
         minutes, seconds = divmod(int(self.duration), 60)
         self.minutes_var = tk.StringVar(value=str(minutes))
         self.seconds_var = tk.StringVar(value=f"{seconds:02d}")
@@ -217,7 +248,6 @@ class SpeedrunTimer:
         self.root.overrideredirect(True)
         self.root.configure(bg=BG, cursor="fleur")
         self.root.attributes("-alpha", 0.88)
-        self.root.attributes("-topmost", True)
 
         self.position_window()
         self.create_widgets()
@@ -227,8 +257,13 @@ class SpeedrunTimer:
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.setup_tray()
 
-        self.root.withdraw()
-        self.open_mode_menu(initial=True)
+        self.set_pinned(self.pinned, save=False)
+        if self.state_snapshot is not None and self.restore_state(self.state_snapshot):
+            self.root.deiconify()
+            self.root.focus_force()
+        else:
+            self.root.withdraw()
+            self.open_mode_menu(initial=True)
 
     def position_window(self):
         x = self.root.winfo_screenwidth() - self.WINDOW_WIDTH - self.MARGIN_RIGHT
@@ -246,8 +281,22 @@ class SpeedrunTimer:
         self.close_button = tk.Canvas(header, width=24, height=24, bg=BG,
                                       highlightthickness=0, cursor="hand2")
         draw_icon(self.close_button, "close", 24)
-        self.close_button.bind("<Button-1>", lambda event: self.quit())
+        self.close_button.bind("<Button-1>", lambda event: self.hide_to_tray())
+        bind_tooltip(self.close_button, "Скрыть в трей")
         self.close_button.pack(side="right", padx=(6, 0))
+
+        self.pin_button = tk.Canvas(header, width=24, height=24, bg=BG,
+                                    highlightthickness=0, cursor="hand2")
+        self.pin_button.bind("<Button-1>", lambda event: self.set_pinned(not self.pinned))
+        bind_tooltip(self.pin_button, "Закрепить / открепить на экране")
+        self.pin_button.pack(side="right")
+
+        self.repeat_button = tk.Canvas(header, width=24, height=24, bg=BG,
+                                       highlightthickness=0, cursor="hand2")
+        draw_icon(self.repeat_button, "repeat", 24)
+        self.repeat_button.bind("<Button-1>", lambda event: self.apply_last_run())
+        bind_tooltip(self.repeat_button, "Настройки прошлого запуска")
+        self.repeat_button.pack(side="right")
 
         self.settings_button = tk.Canvas(header, width=24, height=24, bg=BG,
                                          highlightthickness=0, cursor="hand2")
@@ -260,7 +309,8 @@ class SpeedrunTimer:
         draw_icon(self.menu_button, "menu", 24)
         self.menu_button.bind("<Button-1>", lambda event: self.open_mode_menu())
         self.menu_button.pack(side="right", padx=(0, 6))
-        self._controls = {self.close_button, self.settings_button, self.menu_button}
+        self._controls = {self.close_button, self.pin_button, self.repeat_button,
+                          self.settings_button, self.menu_button}
         header.pack(fill="x", padx=14, pady=(12, 0))
 
         self.time_label = tk.Label(self.root, text=self.format_time(0.0),
@@ -271,9 +321,9 @@ class SpeedrunTimer:
         self.timer_settings = tk.Frame(self.root, bg=BG, cursor="fleur")
         self.timer_entries = []
         fields = (
-            ("Мин", self.minutes_var, 3, 0, 99),
-            ("Сек", self.seconds_var, 3, 0, 59),
-            ("Повт.", self.repeats_var, 3, 1, 99),
+            ("Мин", self.minutes_var, 5, 0, 99),
+            ("Сек", self.seconds_var, 5, 0, 59),
+            ("Повт.", self.repeats_var, 5, 1, 99),
         )
         for column, (title, variable, width, low, high) in enumerate(fields):
             tk.Label(self.timer_settings, text=title, font=("Segoe UI", 8),
@@ -281,7 +331,7 @@ class SpeedrunTimer:
                          row=0, column=column, sticky="w", padx=(0, 6))
             initial = variable.get()
             spin = tk.Spinbox(self.timer_settings, textvariable=variable,
-                              width=width, font=("Consolas", 10), fg=FG,
+                              width=width, font=("Consolas", 13), fg=FG,
                               bg="#1e1e22", buttonbackground="#24242a",
                               insertbackground=FG, relief="flat", justify="center")
             spin.config(values=tuple(range(low, high + 1)))
@@ -319,7 +369,7 @@ class SpeedrunTimer:
         self.root.bind("<ButtonPress-1>", self.start_move)
         self.root.bind("<B1-Motion>", self.on_move)
         self.root.bind("<ButtonRelease-1>", self.end_move)
-        self.root.bind("<Escape>", self.quit)
+        self.root.bind("<Escape>", self.hide_to_tray)
 
     def start_move(self, event):
         if event.widget in self._controls:
@@ -387,6 +437,19 @@ class SpeedrunTimer:
 
             menu = pystray.Menu(
                 pystray.MenuItem(
+                    lambda item: "Показать" if self._hidden else "Скрыть в трей",
+                    lambda: self._commands.put(("toggle_visibility",)),
+                ),
+                pystray.MenuItem(
+                    lambda item: "Открепить" if self.pinned else "Закрепить",
+                    lambda: self._commands.put(("toggle_pin",)),
+                ),
+                pystray.MenuItem(
+                    "Настройки прошлого запуска",
+                    lambda: self._commands.put(("repeat",)),
+                ),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem(
                     "Секундомер", lambda: self._commands.put(("mode", "stopwatch")),
                     checked=lambda item: self.mode_key == "stopwatch",
                 ),
@@ -430,6 +493,12 @@ class SpeedrunTimer:
             self.open_settings()
         elif action == "mode":
             self.set_mode(command[1])
+        elif action == "toggle_visibility":
+            self.show_window() if self._hidden else self.hide_to_tray()
+        elif action == "toggle_pin":
+            self.set_pinned(not self.pinned)
+        elif action == "repeat":
+            self.apply_last_run()
         elif action == "quit":
             self.quit()
 
@@ -469,12 +538,106 @@ class SpeedrunTimer:
         self.apply_hotkeys(hotkeys)
         self.save_current_settings()
 
+    def set_pinned(self, pinned, save=True):
+        self.pinned = bool(pinned)
+        self.root.attributes("-topmost", self.pinned)
+        draw_icon(self.pin_button, "pin", 24, FG if self.pinned else MUTED)
+        if save:
+            self.save_current_settings()
+
+    def show_window(self):
+        self._hidden = False
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+        self.save_current_settings()
+
+    def hide_to_tray(self, event=None):
+        if not self._ready:
+            self.quit()
+            return
+        self.close_mode_menu()
+        self.close_settings()
+        self._hidden = True
+        self.root.withdraw()
+        self.save_current_settings()
+
+    def export_state(self):
+        state = {
+            "mode": self.mode_key,
+            "duration": format_duration(self.duration),
+            "repeats": self.repeats,
+            "rest": format_duration(self.rest),
+            "elapsed": round(self.mode.elapsed(), 3),
+        }
+        if self.mode_key == "timer":
+            state.update({
+                "phase": self.mode.phase,
+                "completed": self.mode.completed,
+                "done": self.mode.done,
+            })
+        return state
+
+    def restore_state(self, state):
+        self._cancel_tick()
+        self.duration = state["duration"]
+        self.repeats = state["repeats"]
+        self.rest = state["rest"]
+        minutes, seconds = divmod(int(self.duration), 60)
+        self.minutes_var.set(str(minutes))
+        self.seconds_var.set(f"{seconds:02d}")
+        self.repeats_var.set(str(self.repeats))
+        self.rest_var.set(format_duration(self.rest))
+        self.mode_key = state["mode"]
+        if self.mode_key == "timer":
+            self.mode = CountdownTimer(self.duration, self.repeats, self.rest)
+            self.mode.phase = state.get("phase", "work")
+            self.mode.completed = state.get("completed", 0)
+            self.mode.done = state.get("done", False)
+            self.mode.accumulated = state.get("elapsed", 0.0)
+            self.timer_settings.pack(fill="x", padx=14, pady=(2, 0))
+            self.timer_error_label.pack(anchor="w", padx=14)
+            self.set_timer_entries_state("normal")
+            self.timer_error_var.set("")
+        else:
+            self.mode = Stopwatch()
+            self.mode.accumulated = state.get("elapsed", 0.0)
+            self.timer_settings.pack_forget()
+            self.timer_error_label.pack_forget()
+        self._ready = True
+        self.update_mode_label()
+        self.display_time()
+        return True
+
+    def apply_last_run(self):
+        run = self.last_run or {
+            "mode": self.mode_key,
+            "duration": self.duration,
+            "repeats": self.repeats,
+            "rest": self.rest,
+        }
+        self.duration = parse_duration(run["duration"])
+        self.repeats = int(run["repeats"])
+        self.rest = parse_duration(run["rest"], allow_zero=True)
+        minutes, seconds = divmod(int(self.duration), 60)
+        self.minutes_var.set(str(minutes))
+        self.seconds_var.set(f"{seconds:02d}")
+        self.repeats_var.set(str(self.repeats))
+        self.rest_var.set(format_duration(self.rest))
+        self.set_mode(run["mode"])
+        self.save_current_settings()
+
     def save_current_settings(self):
+        self.state_snapshot = self.export_state() if self._ready else None
+        self._last_state_save = time.monotonic()
         save_settings({
             "hotkeys": self.hotkeys,
             "duration": self.duration,
             "repeats": self.repeats,
             "rest": self.rest,
+            "pinned": self.pinned,
+            "state": self.state_snapshot,
+            "last_run": self.last_run,
         })
 
     def set_timer_entries_state(self, state):
@@ -556,16 +719,24 @@ class SpeedrunTimer:
             self._ready = True
             self.root.deiconify()
             self.root.focus_force()
+        self.save_current_settings()
 
     def start(self):
         if not self._ready:
             return
         if self.mode_key == "timer" and not self.apply_timer_settings():
             return
+        self.last_run = {
+            "mode": self.mode_key,
+            "duration": self.duration,
+            "repeats": self.repeats,
+            "rest": self.rest,
+        }
         self.mode.start()
         self.set_timer_entries_state("disabled")
         self._cancel_tick()
         self.update_mode_label()
+        self.save_current_settings()
         self.tick()
 
     def stop(self):
@@ -575,6 +746,7 @@ class SpeedrunTimer:
         self.set_timer_entries_state("normal")
         self._cancel_tick()
         self.display_time()
+        self.save_current_settings()
 
     def reset(self):
         if not self._ready:
@@ -584,6 +756,7 @@ class SpeedrunTimer:
         self.set_timer_entries_state("normal")
         self.update_mode_label()
         self.display_time()
+        self.save_current_settings()
 
     def tick(self):
         if not self.mode.running:
@@ -598,9 +771,13 @@ class SpeedrunTimer:
                     self.set_timer_entries_state("normal")
                     self.update_mode_label()
                     self.display_time()
+                    self.save_current_settings()
                     return
             self.update_mode_label()
             self.display_time()
+            self.save_current_settings()
+        elif time.monotonic() - self._last_state_save >= 2.0:
+            self.save_current_settings()
         self._after_id = self.root.after(self.UPDATE_INTERVAL_MS, self.tick)
 
     def notify_phase_end(self):
@@ -665,6 +842,7 @@ class SpeedrunTimer:
         self._cancel_tick()
         self.close_mode_menu()
         self.close_settings()
+        self.save_current_settings()
         self.clear_hotkeys()
         if keyboard is not None:
             try:
